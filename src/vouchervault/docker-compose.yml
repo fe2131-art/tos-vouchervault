@@ -102,27 +102,31 @@ services:
       - PORT=18619
       - OIDC_ENABLED=False
       - SECURE_COOKIES=False
-    # user: "0:0" is DELIBERATE and only
-    # for startup: the wrapper creates
-    # the generated secret files and
-    # fixes data folder ownership to
-    # www-data (uid/gid 33), then drops
-    # privileges with setpriv and runs
-    # migrations, the daily expiry check
-    # and the uWSGI server as www-data
-    # (uid 33). The upstream entrypoint
-    # is not used because it would print
-    # the generated admin password to
-    # the log and start Celery against a
-    # Redis broker; instead the wrapper
-    # runs the same migrations and
-    # static collection, creates the
-    # admin account without logging the
-    # password, and runs the upstream
-    # expiry-check command once a day in
-    # place of Celery/Redis (verified
-    # live).
-    user: "0:0"
+    # Non-root (V1 rectification):
+    # the wrapper creates the
+    # generated secret files in
+    # the folders the installer
+    # gives to www-data (uid/gid
+    # 33), then runs
+    # migrations, the daily
+    # expiry check and the uWSGI
+    # server as www-data (uid
+    # 33), never as root. The
+    # upstream entrypoint is not
+    # used because it would print
+    # the generated admin password
+    # to the log and start Celery
+    # against a Redis broker;
+    # instead the wrapper runs the
+    # same migrations and static
+    # collection, creates the
+    # admin account without
+    # logging the password, and
+    # runs the upstream
+    # expiry-check command once a
+    # day in place of Celery/Redis
+    # (verified live).
+    user: "33:33"
     entrypoint:
       - /bin/sh
       - -c
@@ -135,36 +139,28 @@ services:
         fi
         chmod 700 /config || true
         chmod 600 /config/secret-key.txt
-        chown -R 33:33 /opt/app/database /config || true
         SECRET_KEY=$(cat /config/secret-key.txt)
         export SECRET_KEY
         cd /opt/app
-        if setpriv --reuid=33 --regid=33 --clear-groups true 2>/dev/null; then
-          RUN="setpriv --reuid=33 --regid=33 --clear-groups"
-        else
-          RUN=""
-          sed -i 's/^uid = .*/uid = root/; s/^gid = .*/gid = root/' /opt/app/docker/docker_uwsgi.ini || true
-        fi
-        $RUN python manage.py migrate --noinput
-        $RUN python manage.py collectstatic --no-input --verbosity=0
-        if ! $RUN python manage.py shell -c "from django.contrib.auth.models import User; import sys; sys.exit(0 if User.objects.filter(username='admin').exists() else 1)"; then
+        python manage.py migrate --noinput
+        python manage.py collectstatic --no-input --verbosity=0
+        if ! python manage.py shell -c "from django.contrib.auth.models import User; import sys; sys.exit(0 if User.objects.filter(username='admin').exists() else 1)"; then
           if [ ! -s /config/admin-initial-password.txt ]; then
             printf 'Aa1%s\n' "$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')" > /config/admin-initial-password.txt
           fi
           chmod 600 /config/admin-initial-password.txt
-          chown 33:33 /config/admin-initial-password.txt || true
-          $RUN python manage.py shell -c "from django.contrib.auth.models import User; pw=open('/config/admin-initial-password.txt').read().strip(); User.objects.create_superuser('admin', 'admin@example.com', pw)"
+          python manage.py shell -c "from django.contrib.auth.models import User; pw=open('/config/admin-initial-password.txt').read().strip(); User.objects.create_superuser('admin', 'admin@example.com', pw)"
           echo "[INFO] Initial admin account created; initial password is in data/config/admin-initial-password.txt"
         fi
         (
           sleep 60
           while true; do
             echo "[INFO] Running daily expiry check"
-            $RUN python manage.py check_expiration || true
+            python manage.py check_expiration || true
             sleep 86400
           done
         ) &
-        exec $RUN uwsgi --ini docker/docker_uwsgi.ini --die-on-term
+        exec uwsgi --ini docker/docker_uwsgi.ini --die-on-term
     # Healthcheck: the image ships
     # Python (verified live) and the app
     # answers /en/ping/ with HTTP 204
